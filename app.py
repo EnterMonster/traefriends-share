@@ -22,14 +22,34 @@ def load_notes():
     with open(NOTES_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
 
-def save_note(content):
-    """保存一条新笔记"""
+def generate_tag(api_key, text):
+    """利用大模型为笔记自动生成极简标签"""
+    if not api_key:
+        return "🏷️ 记录"
+    try:
+        client = ZhipuAI(api_key=api_key)
+        response = client.chat.completions.create(
+            model="glm-4-flash", # 标签生成用快速模型即可
+            messages=[
+                {"role": "system", "content": "你是一个极简标签生成器。请阅读用户的输入，提取核心事件，输出一个不超过5个字的短语作为标签（如：修复Bug、需求评审、摸鱼、技术调研等）。不要输出任何标点符号和额外解释。"},
+                {"role": "user", "content": text}
+            ],
+            temperature=0.3,
+            max_tokens=10
+        )
+        return "🏷️ " + response.choices[0].message.content.strip()
+    except:
+        return "🏷️ 记录"
+
+def save_note(content, tag="🏷️ 记录"):
+    """保存一条新笔记，包含标签"""
     notes = load_notes()
     new_note = {
         "id": str(time.time()),
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "date": datetime.now().strftime("%Y-%m-%d"),
-        "content": content
+        "content": content,
+        "tag": tag
     }
     notes.append(new_note)
     with open(NOTES_FILE, "w", encoding="utf-8") as f:
@@ -51,6 +71,34 @@ def clear_notes():
     """清空所有笔记"""
     if os.path.exists(NOTES_FILE):
         os.remove(NOTES_FILE)
+
+def generate_next_week_plan(api_key, report_content):
+    """根据本周周报，自动推演下周计划"""
+    client = ZhipuAI(api_key=api_key)
+    system_prompt = """
+    你是一个资深的职场规划师。我会给你一份我刚刚写好的【本周工作周报】。
+    请你根据这份周报的内容，合情合理地推演出我【下周应该做的 3-5 件事（Todo List）】。
+    
+    推演逻辑：
+    - 如果本周是“调研”，下周就应该是“方案设计”或“开发”。
+    - 如果本周是“开发中”，下周就应该是“测试”或“上线”。
+    - 如果本周提到了“未解决的问题”，下周必须包含“继续跟进/解决”。
+    
+    请直接输出一个 Markdown 格式的待办列表，带上 Checkbox（- [ ] ），不需要任何多余的寒暄和解释。
+    """
+    try:
+        response = client.chat.completions.create(
+            model="glm-4-flash",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": report_content}
+            ],
+            temperature=0.5,
+            max_tokens=500
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"生成失败：{str(e)}"
 
 # ================= 核心 Agent 逻辑 =================
 def generate_agent_response(api_key, mode, tone, text):
@@ -152,8 +200,12 @@ if agent_mode == "随手记 (日常碎片记录)":
     col1, col2 = st.columns([1, 4])
     with col1:
         if st.button("💾 保存记录", type="primary", use_container_width=True):
-            if note_input.strip():
-                save_note(note_input)
+            if not api_key:
+                st.error("⚠️ 请先在左侧输入 API Key！")
+            elif note_input.strip():
+                with st.spinner("正在提取标签..."):
+                    auto_tag = generate_tag(api_key, note_input)
+                    save_note(note_input, tag=auto_tag)
                 st.success("已保存！")
             else:
                 st.warning("内容不能为空哦")
@@ -165,7 +217,9 @@ if agent_mode == "随手记 (日常碎片记录)":
         st.info("暂无记录，快去写下第一条笔记吧！")
     else:
         for note in reversed(notes): # 倒序显示最新
-            with st.expander(f"🕒 {note['timestamp']}", expanded=False):
+            # 兼容旧数据没有 tag 的情况
+            tag_str = note.get('tag', '🏷️ 记录')
+            with st.expander(f"🕒 {note['timestamp']} | **{tag_str}**", expanded=False):
                 st.write(note['content'])
         
         if st.button("🗑️ 清空所有记录", type="secondary"):
@@ -298,3 +352,15 @@ if 'last_result' in st.session_state:
             
     # 互动反馈
     st.caption("✨ Tips: 如果觉得不够完美，可以修改左侧的【语气策略】或补充一点背景信息再次生成。")
+    
+    # 升级点2：一键生成下周计划 (仅在周报模式下显示)
+    if "周报" in mode and "❌" not in result:
+        st.divider()
+        st.subheader("🔮 Agent 进阶能力：推演下周计划")
+        st.markdown("周报写完了，下周干什么还没头绪？让 Agent 帮你推演一下。")
+        
+        if st.button("✨ 一键生成下周 Todo List"):
+            with st.spinner("Agent 正在深度阅读你的周报，并推演下周工作节点..."):
+                next_plan = generate_next_week_plan(api_key, result)
+                st.success("推演完成！你可以直接复制到你的待办清单里：")
+                st.markdown(next_plan)
