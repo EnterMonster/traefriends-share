@@ -100,6 +100,29 @@ def generate_next_week_plan(api_key, report_content):
     except Exception as e:
         return f"生成失败：{str(e)}"
 
+def revise_agent_response(api_key, original_content, revision_prompt):
+    """基于用户的改进意见，重新修改并生成内容"""
+    client = ZhipuAI(api_key=api_key)
+    system_prompt = """
+    你是一个专业的内容润色与修改助手。
+    我会给你一段【原始内容】以及用户的【修改要求】。
+    请你严格按照用户的要求对原始内容进行修改、扩写或调整语气，并直接输出修改后的完整内容，保持原有的排版格式（如Markdown）。
+    不需要任何寒暄或解释。
+    """
+    try:
+        response = client.chat.completions.create(
+            model="glm-4-plus",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"【原始内容】\n{original_content}\n\n【修改要求】\n{revision_prompt}"}
+            ],
+            temperature=0.7,
+            max_tokens=1000
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"❌ 抱歉，Agent 修改失败。错误信息: {str(e)}"
+
 # ================= 核心 Agent 逻辑 =================
 def generate_agent_response(api_key, mode, tone, text):
     """调用大模型生成结果"""
@@ -353,7 +376,30 @@ if 'last_result' in st.session_state:
     # 互动反馈
     st.caption("✨ Tips: 如果觉得不够完美，可以修改左侧的【语气策略】或补充一点背景信息再次生成。")
     
-    # 升级点2：一键生成下周计划 (仅在周报模式下显示)
+    # 升级点3：交互式修改对话框
+    if "❌" not in result:
+        st.divider()
+        st.subheader("💬 对结果不满意？让 Agent 重新修改")
+        
+        # 使用表单避免回车刷新整个页面，但能触发提交
+        with st.form(key="revision_form"):
+            revision_input = st.text_input("告诉 Agent 你的修改意见（例如：'语气再强硬一点'、'把第二点的字数扩充一下'）")
+            submit_revision = st.form_submit_button("✨ 重新生成")
+            
+            if submit_revision:
+                if not revision_input.strip():
+                    st.warning("⚠️ 请输入修改意见！")
+                else:
+                    with st.spinner("Agent 正在根据你的意见火速重写..."):
+                        # 调用修改逻辑
+                        revised_result = revise_agent_response(api_key, result, revision_input)
+                        # 更新 session state，这样页面刷新后就会显示新的内容
+                        st.session_state['last_result'] = revised_result
+                        
+                        # 使用一个占位符提示用户，并用 time.sleep 稍微停顿一下，让用户看清状态
+                        st.success("✅ 修改完成！正在刷新页面展示最新结果...")
+                        time.sleep(1)
+                        st.rerun()
     if "周报" in mode and "❌" not in result:
         st.divider()
         st.subheader("🔮 Agent 进阶能力：推演下周计划")
